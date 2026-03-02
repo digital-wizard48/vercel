@@ -1,60 +1,60 @@
 import fs from 'fs';
 import { promisify } from 'util';
-import { join, dirname, basename, parse } from 'path';
+import { basename, dirname, join, parse } from 'path';
 import { VERCEL_RUNTIME_VERSION } from './package-versions';
 import {
-  download,
-  glob,
-  Lambda,
-  FileBlob,
-  debug,
-  NowBuildError,
-  execCommand,
-  scanParentDirs,
-  getEnvForPackageManager,
-  isPythonFramework,
   type BuildOptions,
-  type GlobOptions,
-  type BuildV3,
-  type Files,
-  type ShouldServe,
+  type BuildResultV2Typical,
+  type BuildV2,
+  debug,
+  download,
+  execCommand,
+  FileBlob,
   FileFsRef,
+  type Files,
+  getEnvForPackageManager,
+  glob,
+  type GlobOptions,
+  isPythonFramework,
+  Lambda,
+  NowBuildError,
   PythonFramework,
+  readConfigFile,
+  scanParentDirs,
+  type ShouldServe,
 } from '@vercel/build-utils';
 import {
+  detectInstallSource,
   ensureUvProject,
-  resolveVendorDir,
-  installRequirementsFile,
   installRequirement,
+  installRequirementsFile,
+  resolveVendorDir,
 } from './install';
 import { PythonDependencyExternalizer } from './dependency-externalizer';
-import { detectInstallSource } from './install';
-import { UvRunner, getUvBinaryOrInstall } from './uv';
-import { readConfigFile } from '@vercel/build-utils';
+import { getUvBinaryOrInstall, UvRunner } from './uv';
 import {
-  getSupportedPythonVersion,
-  DEFAULT_PYTHON_VERSION,
-  parseVersionTuple,
   compareTuples,
+  DEFAULT_PYTHON_VERSION,
+  getSupportedPythonVersion,
+  parseVersionTuple,
 } from './version';
 import { startDevServer } from './start-dev-server';
 import {
-  runPyprojectScript,
-  findDir,
-  ensureVenv,
   createVenvEnv,
+  ensureVenv,
+  findDir,
+  runPyprojectScript,
 } from './utils';
 import { runQuirks } from './quirks';
+import {
+  detectPythonEntrypoint,
+  PYTHON_CANDIDATE_ENTRYPOINTS,
+} from './entrypoint';
 
 const readFile = promisify(fs.readFile);
 const writeFile = promisify(fs.writeFile);
 
-import {
-  PYTHON_CANDIDATE_ENTRYPOINTS,
-  detectPythonEntrypoint,
-} from './entrypoint';
-
-export const version = 3;
+export const version = 2;
 
 export async function downloadFilesInWorkPath({
   entrypoint,
@@ -75,7 +75,7 @@ export async function downloadFilesInWorkPath({
   return workPath;
 }
 
-export const build: BuildV3 = async ({
+export const build: BuildV2 = async ({
   workPath,
   repoRootPath,
   files: originalFiles,
@@ -614,7 +614,79 @@ from vercel_runtime.vc_init import vc_handler
     supportsResponseStreaming: true,
   });
 
-  return { output };
+  const entrypointKey = entrypoint.replace(/\.py$/i, '');
+  let routes = [];
+  const result: BuildResultV2Typical = {
+    output: { [entrypointKey]: output },
+  };
+
+  // Check if the workflow package is installed - if so, we need to generate
+  // separate lambdas for the workflow and step handlers.
+  let hasWorkflow = false;
+  const workflowPackageName = 'vercel-workflow';
+  try {
+    await uv.pip({
+      venvPath,
+      projectDir: join(workPath, entryDirectory),
+      args: ['show', workflowPackageName],
+    });
+    hasWorkflow = true;
+    debug(`${workflowPackageName} is installed, workflow mode enabled`);
+  } catch {
+    debug(
+      `${workflowPackageName} not found, skipping workflow lambda generation`
+    );
+  }
+  if (hasWorkflow) {
+    const workflowFiles: Files = {
+      ...files,
+      [`${handlerPyFilename}.py`]: new FileBlob({
+        data: runtimeTrampoline({ workflowMode: 'full' }),
+      }),
+    };
+
+    const stepEntrypoint = '/.well-known/workflow/v1/step';
+    result.output[stepEntrypoint] = new Lambda({
+      files: workflowFiles,
+      handler: `${handlerPyFilename}.vc_handler`,
+      runtime: pythonVersion.runtime,
+      environment: lambdaEnv,
+      experimentalTriggers: [
+        {
+          type: 'queue/v1beta',
+          topic: '__wkf_step_*',
+          consumer: 'default',
+          maxDeliveries: 64,
+          retryAfterSeconds: 5,
+          initialDelaySeconds: 0,
+        },
+      ],
+    });
+    routes.push({ src: stepEntrypoint, dest: stepEntrypoint });
+
+    const flowEntrypoint = '/.well-known/workflow/v1/flow';
+    result.output[flowEntrypoint] = new Lambda({
+      files: workflowFiles,
+      handler: `${handlerPyFilename}.vc_handler`,
+      runtime: pythonVersion.runtime,
+      environment: lambdaEnv,
+      experimentalTriggers: [
+        {
+          type: 'queue/v1beta',
+          topic: '__wkf_workflow_*',
+          consumer: 'default',
+          maxDeliveries: 64,
+          retryAfterSeconds: 5,
+          initialDelaySeconds: 0,
+        },
+      ],
+    });
+    routes.push({ src: flowEntrypoint, dest: flowEntrypoint });
+  }
+
+  routes.push({ src: '/(.*)', dest: `/${entrypointKey}` });
+  result.routes = routes;
+  return result;
 };
 
 export { startDevServer };
