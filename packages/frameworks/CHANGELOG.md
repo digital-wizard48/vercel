@@ -1,5 +1,11 @@
 # @vercel/frameworks
 
+## 3.20.0
+
+### Minor Changes
+
+- Detect django framework when manage.py is found. ([#15314](https://github.com/vercel/vercel/pull/15314))
+
 ## 3.19.1
 
 ### Patch Changes

@@ -1,5 +1,14 @@
 # vercel
 
+## 50.25.7
+
+### Patch Changes
+
+- evals for auth ([#15310](https://github.com/vercel/vercel/pull/15310))
+
+- Updated dependencies []:
+  - @vercel/static-build@2.8.44
+
 ## 50.25.6
 
 ### Patch Changes

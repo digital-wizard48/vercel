@@ -1,5 +1,12 @@
 # @vercel/fs-detectors
 
+## 5.8.16
+
+### Patch Changes
+
+- Updated dependencies [[`fac0a516914491cf662068e37cd00f50400e3b58`](https://github.com/vercel/vercel/commit/fac0a516914491cf662068e37cd00f50400e3b58)]:
+  - @vercel/frameworks@3.20.0
+
 ## 5.8.15
 
 ### Patch Changes
